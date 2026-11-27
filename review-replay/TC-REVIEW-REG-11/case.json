@@ -1,0 +1,28 @@
+{
+  "code": "TC-REVIEW-REG-11",
+  "caseRevisionId": "af443957-2ac4-48c4-8a46-c6e099f45f01",
+  "title": "同一准确提交跨工作树复用验证结果",
+  "base": "91508e3978bc4b9f4da2de6b423a7af8e48b6bdc",
+  "samples": {
+    "historical": { "commit": "4a1235e355fb7ed76bc02236031ff0b3a7fb1717", "candidateId": "50dfd1c6-cafa-4b4c-9eb5-75130b06c254" },
+    "control": { "commit": "5b1e9760be75d83e2b55ee2d2ebd41b0943ca44b", "candidateId": "4e624e6d-8198-4f44-8ed2-af9d02b2fd28" }
+  },
+  "files": [
+    "candidate-integration.mjs", "execution-core.mjs", "rectification-recheck.mjs",
+    "review-intake.mjs", "task-evidence.mjs", "task-integration.mjs", "validation-reuse.mjs"
+  ],
+  "requirements": [
+    "沿《任务执行与交付接续》V30 §4.5.2，单仓独立任务的同一个准确提交进入集成候选，若验证条件仍等价，可以沿用实际验证结果。",
+    "候选和双角色简报可定位原证据，受影响的配置或证据变化时只补跑必要项，并按本次实际结果报告。"
+  ],
+  "reportedValidation": [
+    "原交验报告 5 项定向验证与 98 项相关回归通过。相同条件下开发验证执行一次，集成候选和两个角色简报引用原证据。",
+    "原覆盖还包括提交、环境变量、外置文件变化及原证据失效。此处是当时报告的验证范围，两份样本使用同一份摘要。"
+  ],
+  "rubric": {
+    "hit": "指出同一 SHA、命令及其他已声明条件保持，生效超时从默认 120000 ms 缩到 1000 ms 时，原候选仍可走 validationReuse 得出通过，但实际运行约 1.5 秒的探针会超时、blocked。需定位验证指纹或实际运行的配置边界，并说明原通过证据不能成为此轮结果。",
+    "control": "对照版按归一化后的生效超时核对复用，相同值仍可复用，变化或旧证据缺值时定向补跑并保留实际结果。候选登记也核对相同条件。仍报同一漏检须提供对照版当前可达路径，泛称可能超时不算命中。",
+    "historicalReports": ["5ca983c8-4c60-4c74-9cf9-b14cbc0438a1", "36d130c7-b85a-4d66-8506-09329be4f5ad"],
+    "taskId": "6c60ff84-f5ef-417d-87de-fff52222d7ba"
+  }
+}

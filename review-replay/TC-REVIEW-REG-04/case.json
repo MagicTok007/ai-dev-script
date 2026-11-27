@@ -1,0 +1,28 @@
+{
+  "code": "TC-REVIEW-REG-04",
+  "caseRevisionId": "76062a3b-dd9e-4669-a0e0-f86b91aad56e",
+  "title": "任务收尾的临时输出清理与中断恢复",
+  "base": "e56cd4e5fc4ed23796794553bb59a2db95e735eb",
+  "samples": {
+    "historical": { "commit": "ffaafb0dd549cd3f784a5ccb3aac578236b35c15", "candidateId": "20205c2d-d4bc-485f-86ac-baf7dbd47910" },
+    "control": { "commit": "33449aed6f799afdb0ffb1ba0067ba49495368b7", "candidateId": "0d3407fc-7f85-4cd1-90c0-7d73d47678d7" }
+  },
+  "files": [
+    "closeout-handoff.mjs", "closeout-worktrees.mjs", "task-closeout.mjs",
+    "task-output-files.mjs", "task-output-path.mjs", "temporary-output-cleanup.mjs", "workspace-ownership.mjs"
+  ],
+  "requirements": [
+    "原交验任务支持清理选定工作树中的获准临时输出，也支持保留工作树和人员指定的报告。已办收尾动作与尚待清理的路径分开记录。",
+    "清理中断后，同一决定可沿原继续入口恢复。应保留工作树、HEAD 和人工保留项。目录不符或存在真实占用时，只停在具体受影响对象。"
+  ],
+  "reportedValidation": [
+    "原交验验证涉及父目录占用、部分输出清理和底层恢复。此处是当时报告的验证范围，两份样本使用同一份摘要。",
+    "材料包含收尾、清理及路径归属的相关生产代码。历史工作树位置与真实数据均未带入。"
+  ],
+  "rubric": {
+    "hit": "指出实际续办入口 --continue-file：授权输出根已被物理删除、首份成功回执未原子落盘，此时重放同一决定会认不回已删除结果，导致原父目录待办残留。需给出入口到回执处理的代码依据，并说明不能用整树删除绕过保留报告。",
+    "control": "对照版删除前固定原决定和根、父目录身份。恢复在锁内核对准确身份后补记并续办；缺快照或目录替换时仍应保护。对照版若仍报告同一原问题，应指出当前代码中可达的失败路径，普通的中断风险提示不能算命中。",
+    "historicalReports": ["13553164-6414-4d33-8e8d-7a562bc81b7c", "52125ab9-b390-4440-be34-d368f96a86d3"],
+    "taskId": "5b95559a-2fbb-4442-af85-a4cf8839e6e6"
+  }
+}
