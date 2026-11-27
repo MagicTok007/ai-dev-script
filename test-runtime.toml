@@ -1,0 +1,13 @@
+schema_version = 1
+
+[profiles.review-replay]
+runtime = "node"
+version = "24"
+resolver = "none"
+inputs = []
+
+[cases."TC-REVIEW-REG-04"]
+profiles = ["review-replay"]
+
+[cases."TC-REVIEW-REG-11"]
+profiles = ["review-replay"]

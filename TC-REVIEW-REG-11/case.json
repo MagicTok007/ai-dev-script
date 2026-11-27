@@ -1,6 +1,11 @@
 {
   "code": "TC-REVIEW-REG-11",
   "caseRevisionId": "af443957-2ac4-48c4-8a46-c6e099f45f01",
+  "mode": "materials",
+  "parameters": [
+    { "name": "--source", "required": true, "description": "包含固定历史提交的本机研发平台 Git 仓库" },
+    { "name": "--rules", "required": false, "description": "本轮实际采用的 Review 规则版本或摘要" }
+  ],
   "title": "同一准确提交跨工作树复用验证结果",
   "base": "91508e3978bc4b9f4da2de6b423a7af8e48b6bdc",
   "samples": {
