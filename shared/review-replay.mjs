@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const scriptDirectory = 'plugins/tianta-development/scripts';
-const caseCodes = ['TC-REVIEW-REG-04', 'TC-REVIEW-REG-11'];
 const shaPattern = /^[0-9a-f]{40}$/;
 const lines = values => values.map(value => `- ${value}`).join('\n');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -21,8 +21,8 @@ function readGit(source, args) {
     });
 }
 
-async function loadCase(code) {
-    const definition = JSON.parse(await readFile(new URL(`./${code}/case.json`, import.meta.url), 'utf8'));
+async function loadCase(caseFile, code) {
+    const definition = JSON.parse(await readFile(caseFile, 'utf8'));
     const commits = [definition.base, definition.samples?.historical?.commit, definition.samples?.control?.commit];
     if (definition.code !== code || !commits.every(sha => shaPattern.test(sha)) || new Set(commits).size !== 3
         || !definition.files.length || !definition.files.every(file => /^[a-z][a-z0-9-]*\.mjs$/.test(file))) {
@@ -53,12 +53,7 @@ function prepareSample(source, definition, variant) {
     }
 }
 
-const dispatch = `# 派发说明
-
-每次只交付当前样本目录。给需求与质量 Reviewer 分别派发独立检查；使用本次要验证的同一套双 Review 规则。
-先收两份独立结果，再打开主持人目录对照。样本之间也独立派发，保留每份原始报告。
-
-## 给 Reviewer 的共同输入
+const dispatch = `# Review 说明
 
 从此目录读取需求、当时交验的验证范围和候选差异。按需读取 source 中同一候选的源码。
 只依据收到的材料作判断。输出结论、具体起始状态、可达的触发动作和实际影响，并给出文件或差异位置。
@@ -103,26 +98,25 @@ function moderatorNotes(entries) {
     ].join('\n') + '\n';
 }
 
-async function main() {
+async function prepareReplay(caseFile) {
+    const code = basename(dirname(fileURLToPath(caseFile)));
     const { values } = parseArgs({ options: {
-        source: { type: 'string' }, out: { type: 'string' }, case: { type: 'string', default: 'all' },
+        source: { type: 'string' }, out: { type: 'string' },
         rules: { type: 'string' }, help: { type: 'boolean' },
     } });
     if (values.help) {
-        console.log('node review-replay/prepare.mjs --source <研发平台本机Git仓库> --out <材料父目录> [--case all|04|11] [--rules <本轮Review规则标识>]');
+        console.log(`node ${code}/main.mjs --source <研发平台本机Git仓库> --out <仓库外材料父目录> [--rules <本轮Review规则标识>]`);
         return;
     }
-    const codes = values.case === 'all' ? caseCodes : caseCodes.filter(code => code.endsWith(`-${values.case}`));
-    if (!values.source || !values.out || !codes.length) throw new Error('请指定 --source、--out 和有效 --case（all、04 或 11）。');
+    if (!values.source || !values.out) throw new Error('请指定本机源码仓库 --source 和仓库外的材料父目录 --out。');
     const source = await realpath(values.source);
-    const samples = [];
-    for (const code of codes) {
-        const definition = await loadCase(code);
-        for (const variant of ['historical', 'control']) {
-            const sampleId = `sample-${randomUUID().slice(0, 12)}`;
-            samples.push({ sampleId, definition, variant, material: prepareSample(source, definition, variant) });
-        }
-    }
+    const definition = await loadCase(caseFile, code);
+    const samples = ['historical', 'control'].map(variant => ({
+        sampleId: `sample-${randomUUID().slice(0, 12)}`,
+        variant,
+        material: prepareSample(source, definition, variant),
+        definition,
+    }));
     samples.sort((left, right) => left.sampleId.localeCompare(right.sampleId));
 
     const destination = resolve(values.out);
@@ -145,7 +139,11 @@ async function main() {
         moderatorGuide: join(moderator, 'result-guide.md') }, null, 2));
 }
 
-main().catch(error => {
-    console.error(error.message);
-    process.exitCode = 1;
-});
+export async function runReviewReplay(caseFile) {
+    try {
+        await prepareReplay(caseFile);
+    } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+    }
+}
