@@ -108,9 +108,15 @@ async function prepareReplay(caseFile) {
         console.log(`node ${code}/main.mjs --source <研发平台本机Git仓库> --out <仓库外材料父目录> [--rules <本轮Review规则标识>]`);
         return;
     }
-    if (!values.source || !values.out) throw new Error('请指定本机源码仓库 --source 和仓库外的材料父目录 --out。');
-    const source = await realpath(values.source);
+    const context = process.env.TIANTA_TEST_CONTEXT
+        ? JSON.parse(await readFile(process.env.TIANTA_TEST_CONTEXT, 'utf8')) : null;
+    const sourcePath = values.source ?? context?.workspaceDirectory;
+    const out = values.out ?? context?.outputDirectory;
+    if (!sourcePath || !out) throw new Error('请指定本机源码仓库 --source 和仓库外的材料父目录 --out。');
+    const source = await realpath(sourcePath);
     const definition = await loadCase(caseFile, code);
+    if (context && (context.caseCode !== code || context.caseRevisionId !== definition.caseRevisionId
+        || context.purpose !== 'materials')) throw new Error('本机运行上下文与准确用例不符。');
     const samples = ['historical', 'control'].map(variant => ({
         sampleId: `sample-${randomUUID().slice(0, 12)}`,
         variant,
@@ -119,7 +125,7 @@ async function prepareReplay(caseFile) {
     }));
     samples.sort((left, right) => left.sampleId.localeCompare(right.sampleId));
 
-    const destination = resolve(values.out);
+    const destination = resolve(out);
     await mkdir(destination, { recursive: true });
     const run = await mkdtemp(join(destination, 'review-replay-'));
     const moderator = join(run, 'moderator-only');
@@ -132,9 +138,19 @@ async function prepareReplay(caseFile) {
             base: definition.base, ...definition.samples[variant], historicalReports: definition.rubric.historicalReports,
             taskId: definition.rubric.taskId, sha256 });
     }
-    await writeFile(join(moderator, 'result-guide.md'), moderatorNotes(samples), { flag: 'wx' });
-    await writeFile(join(moderator, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+    const guide = moderatorNotes(samples);
+    const manifestText = JSON.stringify(manifest, null, 2) + '\n';
+    await writeFile(join(moderator, 'result-guide.md'), guide, { flag: 'wx' });
+    await writeFile(join(moderator, 'manifest.json'), manifestText, { flag: 'wx' });
+    const files = manifest.samples.flatMap(sample => Object.entries(sample.sha256).map(([path, sha256]) => ({
+        path: `reviewer-input/${sample.sampleId}/${path}`, sha256,
+    })));
+    files.push({ path: 'moderator-only/result-guide.md', sha256: digest(guide) },
+        { path: 'moderator-only/manifest.json', sha256: digest(manifestText) });
     console.log(JSON.stringify({ status: 'materials-prepared', run,
+        materialReceipt: { files, inputs: { baseCommit: definition.base,
+            sourceCommits: Object.values(definition.samples).map(sample => sample.commit),
+            rulesSha256: values.rules ? digest(values.rules) : null } },
         reviewerInputs: samples.map(({ sampleId }) => join(run, 'reviewer-input', sampleId)),
         moderatorGuide: join(moderator, 'result-guide.md') }, null, 2));
 }

@@ -16,4 +16,4 @@ node "./$caseCode/main.mjs" --source $sourceRepo --out $outputRoot
 
 每次由会话将 `reviewer-input` 下的一个样本目录分别交给需求和质量 Reviewer，按该目录的 `START-HERE.md` 独立检查。收齐报告后，主持人使用 `moderator-only/result-guide.md` 判定，用 `manifest.json` 核对准确用例版本、Git 提交和材料摘要。
 
-材料准备只读取本机 Git 对象和写入本机输出，不产生平台试跑证据或正式轮次。
+按已关联脚本运行时，插件从准确 Git 提交导出，在独立目录启动入口。回放脚本也可从 `TIANTA_TEST_CONTEXT` 取得工作区和输出目录，并自行读取固定历史对象。插件核对本机材料清单后返回回执路径。人员可选定该回执并办理材料脚本验收，平台读取版本和摘要。Reviewer 报告、原材料及主持人判断仍由会话和本机保存，材料脚本不进入正式跑测。

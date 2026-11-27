@@ -3,7 +3,7 @@
   "caseRevisionId": "af443957-2ac4-48c4-8a46-c6e099f45f01",
   "mode": "materials",
   "parameters": [
-    { "name": "--source", "required": true, "description": "包含固定历史提交的本机研发平台 Git 仓库" },
+    { "name": "--source", "required": false, "description": "包含固定历史提交的本机研发平台 Git 仓库，缺省使用工具提供的工作区" },
     { "name": "--rules", "required": false, "description": "本轮实际采用的 Review 规则版本或摘要" }
   ],
   "title": "同一准确提交跨工作树复用验证结果",

@@ -3,7 +3,7 @@
   "caseRevisionId": "76062a3b-dd9e-4669-a0e0-f86b91aad56e",
   "mode": "materials",
   "parameters": [
-    { "name": "--source", "required": true, "description": "包含固定历史提交的本机研发平台 Git 仓库" },
+    { "name": "--source", "required": false, "description": "包含固定历史提交的本机研发平台 Git 仓库，缺省使用工具提供的工作区" },
     { "name": "--rules", "required": false, "description": "本轮实际采用的 Review 规则版本或摘要" }
   ],
   "title": "任务收尾的临时输出清理与中断恢复",
