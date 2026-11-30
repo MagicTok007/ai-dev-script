@@ -27,7 +27,7 @@ const jar = resolve(jarFile);
 const plugin = join(platform, 'plugins/tianta-development/scripts');
 const entry = join(plugin, 'task-execution.mjs');
 const load = name => import(pathToFileURL(join(plugin, name + '.mjs')).href);
-const { command, retry, start } = await load('task-execution');
+const { command, retry, start, sync, reconcile, privateState } = await load('execution-core');
 const { connect } = await load('mcp-client');
 const { prepareWorkspace, workspaceBinding } = await load('task-workspace');
 const { integrate } = await load('task-integration');
@@ -221,8 +221,8 @@ try {
     const fixed = (task, submission, code, extra) => cli(task, 'candidate', { submissionIds: [submission.objectId],
         integratedRepositories: code, summary: '准确双仓隔离候选', ...extra });
 
-    async function read(taskId, candidateId) {
-        const query = { taskId, candidateId, refresh: true };
+    async function read(taskId, candidateId, refresh = true) {
+        const query = { taskId, candidateId, refresh };
         const projected = await client.call('execution.acceptance-context', query);
         const response = await fetch(origin + '/api/execution/acceptance-context', {
             method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -305,15 +305,37 @@ try {
     assert.deepEqual(chosenCandidate.attachedEvidenceIds, [explicitlySelected]);
     assert.deepEqual(codeIds((await read(chosen, chosenCandidate.objectId)).evidence), [explicitlySelected]);
 
+    const legacy = await createTask('LEGACY');
+    const legacyCode = await integratedCode(legacy);
+    const legacyEvidence = await record(legacy, '旧入口已登记但省略证据引用', legacyCode);
+    const local = await privateState(work, legacy);
+    const legacySubmit = await client.call('execution.submit', {
+        ...submitBody(legacyCode), requestKey: randomUUID(),
+        lease: { taskId: legacy, executionId: local.receipt.executionId,
+            generation: local.receipt.generation, expectedVersion: local.receipt.version,
+            sessionId: local.sessionId, controllerSecret: local.controllerSecret },
+    });
+    await sync(work, legacy);
+    await reconcile(work, legacy);
+    const legacyCandidate = await fixed(legacy, legacySubmit, legacyCode);
+    assert.deepEqual(legacyCandidate.attachedEvidenceIds, [legacyEvidence]);
+    assert.deepEqual(codeIds((await read(legacy, legacyCandidate.objectId)).evidence), [legacyEvidence]);
+
     const group = await createTask('GROUP', repositoryIds, undefined, 'delivery');
     const memberReferences = [];
     const memberSubmissions = [];
+    let unlinkedMember;
     for (const id of repositoryIds) {
         const member = await createTask('MEMBER-' + id.toUpperCase(), [id], group);
         const memberRows = await memberCode(member);
         const evidenceId = await record(member, '原成员范围 ' + id, memberRows);
         memberReferences.push({ taskId: member, evidenceId });
-        const submitted = await cli(member, 'submit', submitBody(memberRows));
+        let options;
+        if (id === 'scripts') {
+            unlinkedMember = await record(member, '成员原提交未关联的准确证据', memberRows);
+            options = { excludeEvidenceIds: [unlinkedMember] };
+        }
+        const submitted = await cli(member, 'submit', submitBody(memberRows, options));
         assert.deepEqual(submitted.attachedEvidenceIds, [evidenceId]);
         memberSubmissions.push(submitted.objectId);
     }
@@ -352,7 +374,10 @@ try {
     assert.deepEqual(codeIds(groupFacts.evidence), [groupEvidence, ...memberReferences.map(row => row.evidenceId)].sort());
     for (const member of memberReferences)
         assert.equal(groupFacts.evidence.find(row => row.id === member.evidenceId).taskId, member.taskId);
-    assert.deepEqual(codeIds(groupFacts.handover.evidenceAvailability.unlinked), [later.objectId]);
+    assert.deepEqual(codeIds(groupFacts.handover.evidenceAvailability.unlinked),
+        [later.objectId, unlinkedMember].sort());
+    assert.match(groupFacts.handover.evidenceAvailability.nextStep, /成员整改入口开始新轮次/);
+    assert.match(groupFacts.handover.evidenceAvailability.nextStep, /integrationEvidenceIds/);
 
     for (const role of ['requirements', 'quality'])
         await command(work, task, 'review', { candidateId: candidate.objectId, role, verdict: 'passed',
@@ -364,6 +389,8 @@ try {
     const before = (await client.call('execution.context', { taskId: task, limit: 1 })).completion;
     assert.equal(before.status, 'done');
 
+    const cached = await read(task, candidate.objectId, false);
+    assert.deepEqual(codeIds(cached.evidence), [pass, fail, blocked, unreadable].sort());
     // TC-TASK-90 intentionally simulates a lost original only in the freshly initialized local fixture DB.
     const database = new DatabaseSync(join(project, 'project.sqlite'));
     try {
@@ -372,7 +399,7 @@ try {
     } finally {
         database.close();
     }
-    facts = await read(task, candidate.objectId);
+    facts = await read(task, candidate.objectId, false);
     assert.deepEqual(codeIds(facts.handover.evidenceAvailability.unreadable), [unreadable]);
     assert.deepEqual(codeIds(facts.handover.evidenceAvailability.unlinked), [excluded]);
     assert.deepEqual(codeIds(facts.evidence), [pass, fail, blocked].sort());
@@ -383,7 +410,7 @@ try {
     passed = true;
     console.log(JSON.stringify({ cases: ['TC-TASK-88', 'TC-TASK-89', 'TC-TASK-90'],
         checks: ['双仓完整集合', '单仓错配', '错轮次', '脏工作区', '原键恢复', '默认与显式选择',
-            '无证据', '漏关联', '原件不可读', '父组与成员归属', '候选重试时新增证据', '历史验收与发布', 'HTTP/MCP/CLI', '桌面和手机'] }));
+            '无证据', '旧入口空引用接续', '漏关联', '普通读取识别原件不可读', '父组与成员归属', '成员漏关联接续', '候选重试时新增证据', '历史验收与发布', 'HTTP/MCP/CLI', '桌面和手机'] }));
 } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
         const stopped = once(child, 'close');
