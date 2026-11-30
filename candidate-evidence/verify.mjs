@@ -27,7 +27,7 @@ const jar = resolve(jarFile);
 const plugin = join(platform, 'plugins/tianta-development/scripts');
 const entry = join(plugin, 'task-execution.mjs');
 const load = name => import(pathToFileURL(join(plugin, name + '.mjs')).href);
-const { command, retry, start, sync, reconcile, privateState } = await load('execution-core');
+const { command, recover, retry, start, sync, reconcile, privateState } = await load('execution-core');
 const { connect } = await load('mcp-client');
 const { prepareWorkspace, workspaceBinding } = await load('task-workspace');
 const { integrate } = await load('task-integration');
@@ -273,6 +273,26 @@ try {
     assert.deepEqual(submitted.attachedEvidenceIds.toSorted(), [pass, fail, blocked, unreadable].sort());
     for (const id of [old, single, mismatch, dirty, excluded]) assert(!submitted.attachedEvidenceIds.includes(id));
 
+    const recoverBody = { sessionId: session, reason: '隔离环境模拟人员授权恢复控制' };
+    const recoverWrites = [];
+    const recoveringConnection = async root => {
+        const live = await connect(root);
+        return { ...live, call: async (name, args) => {
+            const result = await live.call(name, args);
+            if (name === 'execution.recover') {
+                recoverWrites.push(createHash('sha256').update(JSON.stringify(args)).digest('hex'));
+                if (recoverWrites.length === 1) throw Error('模拟恢复控制实际写入后响应丢失');
+            }
+            return result;
+        } };
+    };
+    await assert.rejects(recover(work, task, recoverBody, recoveringConnection), /恢复控制实际写入后响应丢失/);
+    const recovered = await retry(work, task, recoveringConnection);
+    assert.equal(recoverWrites.length, 2);
+    assert.equal(recoverWrites[0], recoverWrites[1]);
+    assert.equal(recovered.executionId, submitted.executionId);
+    assert.equal(recovered.generation, submitted.generation + 1);
+
     const candidate = await fixed(task, submitted, code);
     assert.deepEqual(candidate.attachedEvidenceIds, []);
     let facts = await read(task, candidate.objectId);
@@ -304,6 +324,19 @@ try {
         { integrationEvidenceIds: [explicitlySelected, keptOut], excludeIntegrationEvidenceIds: [keptOut] });
     assert.deepEqual(chosenCandidate.attachedEvidenceIds, [explicitlySelected]);
     assert.deepEqual(codeIds((await read(chosen, chosenCandidate.objectId)).evidence), [explicitlySelected]);
+
+    const recoveredEmpty = await createTask('RECOVER-EMPTY');
+    const recoveredEmptyCode = await integratedCode(recoveredEmpty);
+    const intentionallyUnlinked = await record(recoveredEmpty, '明确空选后保留的原件', recoveredEmptyCode);
+    const recoveredEmptySubmit = await cli(recoveredEmpty, 'submit', submitBody(recoveredEmptyCode, { evidenceIds: [] }));
+    const emptyRecovery = await recover(work, recoveredEmpty, recoverBody);
+    assert.equal(emptyRecovery.executionId, recoveredEmptySubmit.executionId);
+    assert.equal(emptyRecovery.generation, recoveredEmptySubmit.generation + 1);
+    const recoveredEmptyCandidate = await fixed(recoveredEmpty, recoveredEmptySubmit, recoveredEmptyCode);
+    assert.deepEqual(recoveredEmptyCandidate.attachedEvidenceIds, []);
+    const recoveredEmptyFacts = await read(recoveredEmpty, recoveredEmptyCandidate.objectId);
+    assert.deepEqual(recoveredEmptyFacts.evidence, []);
+    assert.deepEqual(codeIds(recoveredEmptyFacts.handover.evidenceAvailability.unlinked), [intentionallyUnlinked]);
 
     const legacy = await createTask('LEGACY');
     const legacyCode = await integratedCode(legacy);
@@ -409,7 +442,7 @@ try {
 
     passed = true;
     console.log(JSON.stringify({ cases: ['TC-TASK-88', 'TC-TASK-89', 'TC-TASK-90'],
-        checks: ['双仓完整集合', '单仓错配', '错轮次', '脏工作区', '原键恢复', '默认与显式选择',
+        checks: ['双仓完整集合', '单仓错配', '错轮次', '脏工作区', '原键恢复', '控制恢复后保留显式空选和排除', '默认与显式选择',
             '无证据', '旧入口空引用接续', '漏关联', '普通读取识别原件不可读', '父组与成员归属', '成员漏关联接续', '候选重试时新增证据', '历史验收与发布', 'HTTP/MCP/CLI', '桌面和手机'] }));
 } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
