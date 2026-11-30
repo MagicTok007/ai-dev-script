@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,12 +13,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-const program = 'node candidate-evidence/verify.mjs <JDK25 java> <platform jar> <platform worktree>';
+const program = 'node candidate-evidence/verify.mjs <JDK25 java> <platform jar> <platform worktree> [--selection-recovery-only]';
 if (process.argv.includes('--help')) {
     console.log(program);
     process.exit(0);
 }
 const [java, jarFile, platformRoot] = process.argv.slice(2);
+const selectionRecoveryOnly = process.argv.includes('--selection-recovery-only');
 if (!java || !jarFile || !platformRoot) throw Error(program);
 
 const exec = promisify(execFile);
@@ -127,7 +128,7 @@ async function assertBrowser(client, origin, task, candidate, linkedId, unreadab
     }
 }
 
-try {
+async function verify() {
     await readFile(join(front, 'index.html'));
     for (const id of repositoryIds) repositories.push(await disposableRemote(id));
     const seed = JSON.parse(await readFile(join(platform, 'config/project-seed.example.json'), 'utf8'));
@@ -231,6 +232,111 @@ try {
         assert.equal(response.status, 200);
         assert.deepEqual((await response.json()).data, projected);
         return projected;
+    }
+
+    async function checkSelectionRecovery() {
+        async function recoverFromFreshLocalState(task, submitted) {
+            const prior = join(work, '.development/.execution-private', task + '.json');
+            await rename(prior, join(directory, task + '.previous-controller.json'));
+            assert.equal(await privateState(work, task), null);
+            const recovery = await recover(work, task, { sessionId: session, reason: '隔离验证中模拟换机并授权恢复原轮次' });
+            assert.equal(recovery.executionId, submitted.executionId);
+            assert.equal(recovery.generation, submitted.generation + 1);
+            assert.equal((await privateState(work, task)).submissionEvidence, undefined);
+        }
+
+        async function rawSubmit(task, code, extra) {
+            const local = await privateState(work, task);
+            return client.call('execution.submit', {
+                ...submitBody(code, extra), requestKey: randomUUID(),
+                lease: { taskId: task, executionId: local.receipt.executionId,
+                    generation: local.receipt.generation, expectedVersion: local.receipt.version,
+                    sessionId: local.sessionId, controllerSecret: local.controllerSecret },
+            });
+        }
+
+        async function checkCandidate(task, candidate, attached, unlinked) {
+            const facts = await read(task, candidate.objectId);
+            assert.deepEqual(codeIds(facts.evidence), attached.toSorted());
+            assert.deepEqual(codeIds(facts.handover.validationSources), attached.toSorted());
+            assert.deepEqual(codeIds(facts.handover.evidenceAvailability.unlinked), unlinked.toSorted());
+            const taskContext = await client.call('execution.context', { taskId: task, limit: 1 });
+            const reviews = await client.call('execution.reviews', { taskId: task, candidateId: candidate.objectId });
+            const briefing = await reviewBriefing(client, taskContext, reviews, facts);
+            assert.deepEqual(briefing.scope.validationSources, facts.handover.validationSources);
+            assert.deepEqual(briefing.scope.evidenceAvailability, facts.handover.evidenceAvailability);
+        }
+
+        const explicit = await createTask('MOVED-EMPTY');
+        const explicitCode = await integratedCode(explicit);
+        const omitted = await record(explicit, '换机后仍须保持明确空选', explicitCode);
+        const emptySubmission = await cli(explicit, 'submit', submitBody(explicitCode, { evidenceIds: [] }));
+        assert.deepEqual(emptySubmission.attachedEvidenceIds, []);
+        await recoverFromFreshLocalState(explicit, emptySubmission);
+        const emptyCandidate = await fixed(explicit, emptySubmission, explicitCode);
+        assert.deepEqual(emptyCandidate.attachedEvidenceIds, []);
+        await checkCandidate(explicit, emptyCandidate, [], [omitted]);
+
+        const exclusion = await createTask('MOVED-EXCLUSION');
+        const exclusionCode = await integratedCode(exclusion);
+        const excluded = await record(exclusion, '换机后仍须明确排除', exclusionCode, 'failed');
+        const retained = await record(exclusion, '提交已带入的准确验证记录', exclusionCode);
+        const originals = [];
+        const dropResponse = async root => {
+            const live = await connect(root);
+            return { ...live, call: async (name, args) => {
+                const result = await live.call(name, args);
+                if (name === 'execution.submit') {
+                    originals.push(createHash('sha256').update(JSON.stringify(args)).digest('hex'));
+                    if (originals.length === 1) throw Error('模拟提交实际写入后丢失响应');
+                }
+                return result;
+            } };
+        };
+        await assert.rejects(command(work, exclusion, 'submit',
+            submitBody(exclusionCode, { excludeEvidenceIds: [excluded] }), dropResponse), /模拟提交实际写入后丢失响应/);
+        const filtered = await retry(work, exclusion, dropResponse);
+        assert.equal(originals.length, 2);
+        assert.equal(originals[0], originals[1]);
+        assert.deepEqual(filtered.attachedEvidenceIds, [retained]);
+        await recoverFromFreshLocalState(exclusion, filtered);
+        const filteredCandidate = await fixed(exclusion, filtered, exclusionCode);
+        assert.deepEqual(filteredCandidate.attachedEvidenceIds, []);
+        await checkCandidate(exclusion, filteredCandidate, [retained], [excluded]);
+
+        const legacy = await createTask('MOVED-LEGACY');
+        const legacyCode = await integratedCode(legacy);
+        const match = await record(legacy, '旧入口明确省略附件引用', legacyCode);
+        const legacySubmission = await rawSubmit(legacy, legacyCode);
+        await recoverFromFreshLocalState(legacy, legacySubmission);
+        const legacyCandidate = await fixed(legacy, legacySubmission, legacyCode);
+        assert.deepEqual(legacyCandidate.attachedEvidenceIds, [match]);
+        await checkCandidate(legacy, legacyCandidate, [match], []);
+
+        const unknown = await createTask('MOVED-UNKNOWN');
+        const unknownCode = await integratedCode(unknown);
+        const uncertain = await record(unknown, '原提交只有空列表，没有保存选择方式', unknownCode);
+        const unknownSubmission = await rawSubmit(unknown, unknownCode, { evidenceIds: [] });
+        await recoverFromFreshLocalState(unknown, unknownSubmission);
+        const before = await client.call('execution.context', { taskId: unknown, limit: 1 });
+        await assert.rejects(fixed(unknown, unknownSubmission, unknownCode), error =>
+            /无法恢复.*原证据选择/.test(error.stderr) &&
+            error.stderr.includes('integrationEvidenceIds') && error.stderr.includes(uncertain));
+        const unchanged = await client.call('execution.context', { taskId: unknown, limit: 1 });
+        assert.equal(unchanged.task.version, before.task.version);
+        assert.equal((await privateState(work, unknown)).pending, null);
+        const chosen = await fixed(unknown, unknownSubmission, unknownCode, { integrationEvidenceIds: [] });
+        assert.deepEqual(chosen.attachedEvidenceIds, []);
+        await checkCandidate(unknown, chosen, [], [uncertain]);
+    }
+
+    await checkSelectionRecovery();
+    if (selectionRecoveryOnly) {
+        console.log(JSON.stringify({ cases: ['TC-TASK-88', 'TC-TASK-89', 'TC-TASK-90'],
+            scope: '换机后准确证据选择差异',
+            checks: ['明确空选', '显式排除及提交原键重试', '旧入口省略恢复后默认匹配', '原意图不明时发送前停下并接受明确空选',
+                '候选回执', 'Review 简报', 'HTTP与MCP验收上下文'] }));
+        return;
     }
 
     const task = await createTask('MIXED');
@@ -440,10 +546,14 @@ try {
     assert.deepEqual((await client.call('execution.context', { taskId: task, limit: 1 })).completion, before);
     await assertBrowser(client, origin, task, candidate.objectId, fail, unreadable, excluded);
 
-    passed = true;
     console.log(JSON.stringify({ cases: ['TC-TASK-88', 'TC-TASK-89', 'TC-TASK-90'],
-        checks: ['双仓完整集合', '单仓错配', '错轮次', '脏工作区', '原键恢复', '控制恢复后保留显式空选和排除', '默认与显式选择',
+        checks: ['换机后准确证据选择及未知选择停点', '双仓完整集合', '单仓错配', '错轮次', '脏工作区', '原键恢复', '控制恢复后保留显式空选和排除', '默认与显式选择',
             '无证据', '旧入口空引用接续', '漏关联', '普通读取识别原件不可读', '父组与成员归属', '成员漏关联接续', '候选重试时新增证据', '历史验收与发布', 'HTTP/MCP/CLI', '桌面和手机'] }));
+}
+
+try {
+    await verify();
+    passed = true;
 } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
         const stopped = once(child, 'close');
